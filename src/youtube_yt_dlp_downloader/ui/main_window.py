@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .. import __app_name__, __version__
+from .. import __app_name__
 from ..models.media import (
     AUDIO_PRESETS,
     VIDEO_PRESETS,
@@ -42,9 +42,10 @@ from ..services.ytdlp_service import is_youtube_url
 from ..utils.formatting import human_size
 from ..utils.icons import app_icon, theme_icon
 from ..utils.logging import get_logger
-from ..utils.paths import default_download_dir, engine_path
+from ..utils.paths import default_download_dir
 from ..workers.download_worker import DownloadWorker
 from ..workers.video_info_worker import EngineUpdateWorker, VideoInfoWorker
+from .about_dialog import AboutDialog
 from .settings_dialog import SettingsDialog
 
 log = get_logger()
@@ -736,19 +737,8 @@ class MainWindow(QMainWindow):
         )
 
     def _show_about(self) -> None:
-        status = EngineManager(self._settings.engine_path()).status()
-        QMessageBox.about(
-            self,
-            f"About {__app_name__}",
-            f"<b>{__app_name__}</b> {__version__}<br><br>"
-            "Downloads video and audio from YouTube on Windows using yt-dlp.<br><br>"
-            f"yt-dlp engine: {status.summary}<br>"
-            f"Engine location: {engine_path()}<br><br>"
-            "yt-dlp is a separate open-source project and is not bundled with "
-            "this application; it is downloaded from its official GitHub "
-            "releases page.<br><br>"
-            "This application is not affiliated with YouTube or Google.",
-        )
+        dialog = AboutDialog(self._settings, self)
+        dialog.exec()
 
     def _on_thumbnail_loaded(self, reply: QNetworkReply) -> None:
         if reply.error() == QNetworkReply.NetworkError.NoError:

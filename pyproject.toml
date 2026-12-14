@@ -5,11 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "youtube-yt-dlp-downloader"
 version = "0.1.0"
-description = "Desktop application (PyQt6) to download YouTube video and audio on Windows with a managed yt-dlp.exe"
+description = "A desktop application for Windows that downloads video and audio from YouTube."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "Washington Indacochea Delgado", email = "linuxfrontier@proton.me" }]
+maintainers = [{ name = "Washington Indacochea Delgado", email = "linuxfrontier@proton.me" }]
 keywords = ["youtube", "download", "video", "audio", "yt-dlp", "pyqt6", "windows"]
 classifiers = [
     "Development Status :: 3 - Alpha",

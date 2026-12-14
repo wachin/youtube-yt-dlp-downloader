@@ -10,6 +10,27 @@ The application is based on the architecture of
 [youtube-subtitle-downloader](https://github.com/wachin/youtube-subtitle-downloader),
 rewritten for Windows and for downloading media instead of subtitles.
 
+## Credits
+
+| | |
+|---|---|
+| **Author** | Washington Indacochea Delgado |
+| **Email** | [linuxfrontier@proton.me](mailto:linuxfrontier@proton.me) |
+| **Project** | https://github.com/wachin/youtube-yt-dlp-downloader |
+| **License** | GPL-3.0-or-later |
+| **Copyright** | © 2027 Washington Indacochea Delgado |
+
+## Technology used
+
+| Technology | Purpose |
+|---|---|
+| **Python 3.9+** | Programming language |
+| **PyQt6 (Qt 6)** | Graphical user interface |
+| **yt-dlp** | Download engine, driven as a subprocess |
+| **ffmpeg** | Optional; merging streams and audio extraction |
+| **GitHub Releases API** | Engine download, verification and updates |
+| **SHA-256** | Verification of the downloaded engine |
+
 ## Features
 
 - **Managed yt-dlp engine.** The application keeps its own `yt-dlp.exe` and
@@ -164,6 +185,8 @@ Logs are written to
 ## License
 
 **GPL-3.0-or-later** — see [LICENSE](LICENSE).
+
+Copyright © 2027 Washington Indacochea Delgado.
 
 This application uses **yt-dlp** to communicate with YouTube. It is not
 affiliated with YouTube or Google.
