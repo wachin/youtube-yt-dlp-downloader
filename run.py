@@ -10,7 +10,7 @@ SRC = Path(__file__).resolve().parent / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from youtube_yt_dlp_downloader.app import main  # noqa: E402
+from youtube_yt_dlp_downloader.app import main
 
 if __name__ == "__main__":
     raise SystemExit(main())
