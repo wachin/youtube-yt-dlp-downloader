@@ -7,6 +7,10 @@ dist/
 .venv/
 venv/
 
+# Bundled engine: downloaded and checksum-verified by each packaging script,
+# never committed (it is a 23 MB binary from an upstream release).
+src/youtube_yt_dlp_downloader/resources/yt-dlp/
+
 # Tooling
 .pytest_cache/
 .mypy_cache/

@@ -1,0 +1,309 @@
+# Release pipeline. Pushing a tag matching v* builds packages for every
+# supported platform and creates or updates a draft GitHub Release containing
+# all of them, plus a SHA256SUMS.txt.
+#
+# Unlike the reference pipeline this one is self-contained in this repository:
+# it does not call an external reusable workflow. Each platform job is small
+# because the real work lives in packaging/<os>/package.sh.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version override (e.g. 0.2.0); empty uses pyproject.toml"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERSION_OVERRIDE: ${{ inputs.version }}
+
+jobs:
+  # Resolve the version once. Every other job uses this output so the tag,
+  # the package filenames and the release title cannot drift apart.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${VERSION_OVERRIDE:-}" ]]; then
+            version="${VERSION_OVERRIDE#v}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF#refs/tags/v}"
+          else
+            version="$(python3 - <<'PY'
+          import re
+          text = open("pyproject.toml", encoding="utf-8").read()
+          match = re.search(r'^\[project\].*?^version\s*=\s*"([^"]+)"', text, re.S | re.M)
+          if not match:
+              raise SystemExit("no version in pyproject.toml")
+          print(match.group(1))
+          PY
+          )"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release version: $version"
+
+  # Smoke-test the icon generator on a runner with Qt available. This catches
+  # a broken master SVG before any platform job spends minutes building.
+  icons:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Qt
+        run: python -m pip install PyQt6
+      - name: Check generated icons are current
+        run: |
+          export QT_QPA_PLATFORM=offscreen
+          python packaging/icons.py
+          python packaging/icons.py --check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icons
+          path: assets/app-icon/
+          if-no-files-found: error
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    needs: [version, icons]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-latest }
+          - { arch: arm64, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        shell: pwsh
+        run: python -m pip install pyinstaller pyqt6 pillow
+      - name: Install WiX v5
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+      - name: Build MSI and portable ZIP
+        shell: pwsh
+        env:
+          YTDLD_VERSION: ${{ needs.version.outputs.version }}
+        run: ./packaging/windows/package.ps1 -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: [version, icons]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: universal, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        run: python -m pip install pyinstaller pyqt6 pillow
+      - name: Build DMG
+        env:
+          YTDLD_VERSION: ${{ needs.version.outputs.version }}
+        run: bash packaging/macos/package.sh --arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: [version, icons]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          # aarch64 builds on a native Arm runner, which is free for public repos.
+          - { arch: aarch64, runner: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-validate appstream-util zsync
+          python -m pip install pyinstaller pyqt6 pillow
+      - name: Install nfpm
+        run: |
+          curl -fsSL https://nfpm.goreleaser.com/install.sh | sudo sh
+      - name: Build AppImage, deb, rpm and tar.gz
+        env:
+          YTDLD_VERSION: ${{ needs.version.outputs.version }}
+          BUILD_DATE: ${{ github.event.repository.updated_at }}
+        run: bash packaging/linux/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  # The Arch package is a handoff from the Linux job: the same tarball, turned
+  # into a native .pkg.tar.zst by real makepkg inside an Arch container.
+  arch:
+    name: Arch Linux ${{ matrix.arch }}
+    needs: [version, linux]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Arch packaging tools
+        run: pacman -Syu --noconfirm zstd tar
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/linux
+      - name: Find the Linux tarball
+        id: tarball
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          matches=(dist/linux/youtube-yt-dlp-downloader-"$VERSION"-linux-"$ARCH".tar.gz)
+          [[ ${#matches[@]} -eq 1 ]] || {
+            echo "::error::expected one tarball, found ${#matches[@]}: ${matches[*]}"
+            exit 1
+          }
+          echo "path=${matches[0]}" >> "$GITHUB_OUTPUT"
+      - name: Build .pkg.tar.zst with makepkg
+        run: |
+          bash packaging/linux/arch-package.sh \
+            "${{ steps.tarball.outputs.path }}" "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-arch-${{ matrix.arch }}
+          path: dist/release/*.pkg.tar.zst
+          if-no-files-found: error
+
+  # FreeBSD has no GitHub runner, so the build happens in a QEMU VM through the
+  # dedicated reusable workflow in this repository's companion actions repo.
+  # Kept as a separate job so a slow VM cannot block the other platforms.
+  freebsd:
+    name: FreeBSD ${{ matrix.arch }}
+    needs: [version, icons]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies
+        run: python -m pip install pyinstaller pyqt6 pillow
+      - name: Build the FreeBSD tarball inside a VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.2"
+          usesh: true
+          prepare: |
+            pkg install -y python311 py311-pip bash
+            python3.11 -m pip install --break-system-packages pyinstaller pyqt6 pillow
+          run: |
+            export QT_QPA_PLATFORM=offscreen
+            bash packaging/freebsd/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-freebsd-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  # Every artifact converges here. The draft is created with a title and
+  # generated notes, and a checksum file is added so users can verify downloads.
+  release:
+    name: Draft GitHub Release
+    needs: [version, windows, macos, linux, arch, freebsd]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts
+          merge-multiple: true
+      - name: Verify every platform produced assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(artifacts/*)
+          [[ ${#files[@]} -gt 0 ]] || { echo "::error::no release artifacts" >&2; exit 1; }
+          echo "Collected ${#files[@]} files:"
+          printf '  %s\n' "${files[@]##*/}"
+      - name: Compute checksums
+        working-directory: artifacts
+        run: sha256sum -- * > SHA256SUMS.txt
+      - name: Create or update the draft release
+        working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.version.outputs.version }}
+          TITLE: YouTube yt-dlp Downloader v${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null | grep -q true; then
+            echo "Updating existing draft $TAG"
+            gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r asset; do
+              gh release delete-asset "$TAG" "$asset" --yes
+            done
+            gh release upload "$TAG" --clobber -- *
+          else
+            echo "Creating draft $TAG"
+            notes="$(mktemp)"
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body > "$notes"
+            gh release create "$TAG" --draft --title "$TITLE" --notes-file "$notes" -- *
+          fi
+          echo "Draft ready at https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"

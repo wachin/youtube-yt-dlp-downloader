@@ -1,0 +1,47 @@
+# deb and rpm packages, built by nfpm (https://nfpm.goreleaser.com) from the
+# staged FHS tree. packaging/linux/package.sh substitutes the real stage path
+# for ${STAGE}, because nfpm does not expand environment variables in
+# contents[].src.
+name: youtube-yt-dlp-downloader
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+# semver: 0.2.0-rc.1 becomes 0.2.0~rc.1, so a pre-release sorts before the
+# final release in both dpkg and rpm.
+version_schema: semver
+release: 1
+section: network
+priority: optional
+maintainer: Washington Indacochea Delgado <linuxfrontier@proton.me>
+vendor: Washington Indacochea Delgado
+homepage: https://github.com/wachin/youtube-yt-dlp-downloader
+license: GPL-3.0-or-later
+description: |-
+  Desktop application for downloading video and audio from YouTube with yt-dlp.
+  Paste a URL to inspect the available formats, choose a quality preset and
+  follow the download progress. The yt-dlp engine is bundled.
+
+overrides:
+  deb:
+    depends:
+      - libc6
+    recommends:
+      - ffmpeg
+  rpm:
+    # Capability names rather than distro package names, so one RPM works on
+    # Fedora, openSUSE and RHEL derivatives alike.
+    depends:
+      - libc.so.6()(64bit)
+    recommends:
+      - ffmpeg
+
+contents:
+  - src: ${STAGE}/usr/bin/youtube-yt-dlp-downloader
+    dst: /usr/bin/youtube-yt-dlp-downloader
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/lib/youtube-yt-dlp-downloader/
+    dst: /usr/lib/youtube-yt-dlp-downloader/
+    type: tree
+  - src: ${STAGE}/usr/share/
+    dst: /usr/share/
+    type: tree

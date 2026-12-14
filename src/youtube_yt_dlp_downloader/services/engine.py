@@ -25,13 +25,14 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..utils.paths import engine_dir, engine_path
+from ..utils.paths import bundled_engine_path, engine_dir, engine_path
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,26 @@ GITHUB_SUMS_DOWNLOAD = (
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
 )
 GITHUB_RELEASES_PAGE = "https://github.com/yt-dlp/yt-dlp/releases"
+
+#: The release asset that holds the standalone binary for each platform.
+#: yt-dlp publishes ``yt-dlp.exe`` for Windows and ``yt-dlp`` (a Python
+#: zipapp) for every other platform; the ``yt-dlp_<platform>`` names are the
+#: platform-flavoured builds kept in the same release.
+def release_asset_name() -> str:
+    """Name of the yt-dlp release asset for the current platform."""
+    if sys.platform == "win32":
+        return "yt-dlp.exe"
+    if sys.platform == "darwin":
+        return "yt-dlp_macos"
+    return "yt-dlp_linux"
+
+
+def release_asset_url() -> str:
+    """Download URL of the yt-dlp release asset for the current platform."""
+    return (
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
+        + release_asset_name()
+    )
 
 #: Windows: never pop up a console window for a child process.
 _CREATE_NO_WINDOW = 0x08000000
@@ -70,9 +91,12 @@ class EngineStatus:
     def summary(self) -> str:
         if not self.available:
             return "yt-dlp not found"
-        where = {"managed": "bundled", "custom": "custom", "path": "system PATH"}.get(
-            self.source, self.source
-        )
+        where = {
+            "bundled": "bundled",
+            "managed": "bundled",
+            "custom": "custom",
+            "path": "system PATH",
+        }.get(self.source, self.source)
         return f"yt-dlp {self.version or 'unknown'} ({where})"
 
 
@@ -94,6 +118,25 @@ def version_key(version: str) -> tuple[int, ...]:
         if digits:
             parts.append(int(digits))
     return tuple(parts)
+
+
+def _parse_version(stdout: str | None) -> str:
+    """Extract the version from ``yt-dlp --version`` output ("" if absent).
+
+    yt-dlp prints a bare version such as ``2026.12.12`` or ``2026.12.12`` with a
+    build suffix. Anything that is not a version-looking token is rejected, so
+    a warning or an error message printed on stdout cannot be mistaken for one.
+    """
+    for line in (stdout or "").splitlines():
+        candidate = line.strip()
+        if not candidate:
+            continue
+        # A version starts with digits and contains only digits, dots and the
+        # usual separators.
+        if candidate[0].isdigit() and all(ch.isdigit() or ch in ".-_+abcdefghijklmnopqrstuvwxyz" for ch in candidate.lower()):
+            return candidate
+        return ""
+    return ""
 
 
 def is_newer(candidate: str, current: str) -> bool:
@@ -119,9 +162,28 @@ class EngineManager:
     def managed_path(self) -> Path:
         return engine_path()
 
+    def bundled_path(self) -> Path | None:
+        """A yt-dlp copy shipped inside a packaged build, if there is one."""
+        return bundled_engine_path()
+
     def _candidates(self) -> list[tuple[Path, str]]:
-        """Ordered ``(path, source)`` candidates to test for usability."""
-        candidates: list[tuple[Path, str]] = [(self.managed_path(), "managed")]
+        """Ordered ``(path, source)`` candidates to test for usability.
+
+        The order is deliberate:
+
+        1. *bundled* — a copy shipped inside an installed package. It works
+           offline and is what a packaged build is expected to use.
+        2. *managed* — the application's own copy in the per-user data
+           directory. It can be updated in place, so it outranks the bundled
+           one once it is newer.
+        3. *custom* — a path the user set by hand in Settings.
+        4. *path* — whatever is on ``PATH``.
+        """
+        candidates: list[tuple[Path, str]] = []
+        bundled = self.bundled_path()
+        if bundled is not None:
+            candidates.append((bundled, "bundled"))
+        candidates.append((self.managed_path(), "managed"))
         if self._custom_path:
             candidates.append((Path(self._custom_path), "custom"))
         on_path = shutil.which("yt-dlp")
@@ -150,7 +212,18 @@ class EngineManager:
 
     # -- probing -----------------------------------------------------------
     def version_of(self, executable: Path, timeout: int = 20) -> str:
-        """Read the version reported by ``yt-dlp --version`` ("" on failure)."""
+        """Read the version reported by ``yt-dlp --version`` ("" on failure).
+
+        The exit code alone is not a reliable verdict. A working engine can be
+        terminated after it has already printed its version: when the whole
+        process group is killed, the child is stopped by SIGTERM and Windows
+        reports 143 (128 + 15) even though stdout holds a perfectly good
+        version. Treating that as "no version" would reject a working engine
+        and leave the user with no way to download anything.
+
+        So the output is parsed first and the exit code is only consulted when
+        there is no output to read.
+        """
         try:
             result = subprocess.run(
                 [str(executable), "--version"],
@@ -165,9 +238,18 @@ class EngineManager:
         except (OSError, subprocess.SubprocessError) as exc:
             log.warning("Could not run %s: %s", executable, exc)
             return ""
+        version = _parse_version(result.stdout)
+        if version:
+            return version
         if result.returncode != 0:
-            return ""
-        return (result.stdout or "").strip().splitlines()[0].strip() if result.stdout else ""
+            log.warning(
+                "yt-dlp --version failed for %s: rc=%s stdout=%r stderr=%r",
+                executable,
+                result.returncode,
+                (result.stdout or "")[:200],
+                (result.stderr or "")[:200],
+            )
+        return ""
 
     def status(self) -> EngineStatus:
         """Current engine status, without touching the network."""
@@ -246,31 +328,37 @@ class EngineManager:
         engine_dir().mkdir(parents=True, exist_ok=True)
         target = engine_path()
 
-        expected = self._expected_sha256(target.name)
+        asset = release_asset_name()
+        expected = self._expected_sha256(asset)
 
-        report("Downloading yt-dlp.exe from GitHub…", 0.0)
+        report(f"Downloading {asset} from GitHub…", 0.0)
         handle, temp_name = tempfile.mkstemp(
             prefix="yt-dlp-", suffix=".download", dir=str(engine_dir())
         )
         os.close(handle)
         temp_path = Path(temp_name)
         try:
-            self._download_to(GITHUB_LATEST_DOWNLOAD, temp_path, report)
+            self._download_to(release_asset_url(), temp_path, report)
 
             if expected:
                 report("Verifying checksum…", 0.98)
                 actual = _sha256_of(temp_path)
                 if actual.lower() != expected.lower():
                     raise EngineError(
-                        "The downloaded yt-dlp.exe failed its checksum verification "
+                        f"The downloaded {asset} failed its checksum verification "
                         "and was discarded."
                     )
+
+            # The downloaded file is a zipapp on macOS and Linux, which needs a
+            # shebang and the executable bit to run. Windows ignores both.
+            if sys.platform != "win32":
+                self._make_executable(temp_path)
 
             # Sanity check before replacing a possibly working engine.
             downloaded_version = self.version_of(temp_path)
             if not downloaded_version:
                 raise EngineError(
-                    "The downloaded yt-dlp.exe does not run on this system."
+                    f"The downloaded {asset} does not run on this system."
                 )
 
             report("Installing…", 0.99)
@@ -346,6 +434,20 @@ class EngineManager:
         return ""
 
     @staticmethod
+    def _make_executable(path: Path) -> None:
+        """Make a downloaded zipapp runnable on macOS and Linux.
+
+        The yt-dlp release asset for these platforms is a Python zipapp with a
+        ``#!/usr/bin/env python3`` shebang. It needs the executable bit set,
+        and the file must keep its shebang, or the OS will refuse to run it.
+        """
+        try:
+            mode = path.stat().st_mode
+            path.chmod(mode | 0o755)
+        except OSError as exc:
+            log.warning("Could not mark %s as executable: %s", path, exc)
+
+    @staticmethod
     def _download_to(url: str, destination: Path, report) -> None:
         """Stream ``url`` into ``destination``, reporting progress."""
         request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
@@ -362,12 +464,12 @@ class EngineManager:
                         read += len(chunk)
                         if total:
                             report(
-                                f"Downloading yt-dlp.exe… {read // (1024 * 1024)}"
+                                f"Downloading yt-dlp… {read // (1024 * 1024)}"
                                 f"/{total // (1024 * 1024)} MiB",
                                 min(read / total, 0.95),
                             )
         except (urllib.error.URLError, OSError) as exc:
-            raise EngineError(f"Could not download yt-dlp.exe: {exc}") from exc
+            raise EngineError(f"Could not download yt-dlp: {exc}") from exc
 
     @staticmethod
     def _replace(source: Path, target: Path) -> None:

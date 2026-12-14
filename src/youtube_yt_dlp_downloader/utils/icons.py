@@ -1,12 +1,19 @@
 """Application icons and the bundled logo.
 
-The logo is a small SVG so it scales cleanly on any Windows display. Windows
-icon themes do not exist, so every toolbar and menu icon is drawn here with
-``QStyle`` standard pixmaps, which follow the active Windows theme.
+The logo is a small SVG so it scales cleanly on any display. Every other
+toolbar and menu icon is drawn with ``QStyle`` standard pixmaps, which follow
+the active platform theme.
+
+Two icon sets exist. The runtime icon is the SVG above, used by the window and
+the About box. The *platform* icon (``.ico`` on Windows, ``.icns`` on macOS, the
+hicolor PNGs on Linux) is generated from the same SVG by
+``packaging/icons.py`` and embedded in the packaged build, so the taskbar, the
+desktop and the installer all show the same artwork.
 """
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PyQt6.QtGui import QIcon
@@ -16,13 +23,41 @@ APP_ICON_NAME = "youtube-yt-dlp-downloader"
 
 
 def icon_path() -> Path:
-    """Absolute path of the bundled application logo (SVG)."""
-    return (
-        Path(__file__).resolve().parent.parent
-        / "resources"
-        / "icons"
-        / f"{APP_ICON_NAME}.svg"
-    )
+    """Absolute path of the bundled application logo (SVG).
+
+    Three layouts are checked, in order:
+
+    * a source checkout, where the file sits next to this module;
+    * a PyInstaller one-folder build, where the data files live in an
+      ``_internal`` directory next to the executable, under the package name;
+    * a PyInstaller one-file build, where everything is unpacked into
+      ``sys._MEIPASS``.
+
+    The package name is part of the relative path in the packaged layouts:
+    the data is installed at ``_internal/youtube_yt_dlp_downloader/resources``
+    because the spec embeds it under the package directory.
+    """
+    name = f"{APP_ICON_NAME}.svg"
+    package_relative = Path("youtube_yt_dlp_downloader") / "resources" / "icons" / name
+    plain_relative = Path("resources") / "icons" / name
+
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        roots.append(exe_dir / "_internal")
+        roots.append(exe_dir)
+    roots.append(Path(__file__).resolve().parent.parent)
+
+    for root in roots:
+        for candidate in (root / package_relative, root / plain_relative):
+            if candidate.is_file():
+                return candidate
+    # Fall back to the package-relative location, so the caller gets a path
+    # that can be reported even when the file is missing.
+    return Path(__file__).resolve().parent.parent / plain_relative
 
 
 def app_icon() -> QIcon:

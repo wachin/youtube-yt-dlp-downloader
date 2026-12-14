@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.wachin.youtube-yt-dlp-downloader</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>YouTube yt-dlp Downloader</name>
+  <summary>Download video and audio from YouTube with yt-dlp</summary>
+  <description>
+    <p>A desktop application that downloads videos and audio from YouTube with
+    a self-managed yt-dlp engine. Paste a URL to see the available formats, pick
+    a quality preset, and follow the live download progress.</p>
+  </description>
+  <launchable type="desktop-id">io.github.wachin.youtube-yt-dlp-downloader.desktop</launchable>
+  <url type="homepage">https://github.com/wachin/youtube-yt-dlp-downloader</url>
+  <url type="bugtracker">https://github.com/wachin/youtube-yt-dlp-downloader/issues</url>
+  <developer_name>Washington Indacochea Delgado</developer_name>
+  <provides>
+    <binary>youtube-yt-dlp-downloader</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

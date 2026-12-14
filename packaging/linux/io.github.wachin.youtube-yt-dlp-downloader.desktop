@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=YouTube yt-dlp Downloader
+GenericName=Video Downloader
+Comment=Download video and audio from YouTube with yt-dlp
+Exec=youtube-yt-dlp-downloader %U
+TryExec=youtube-yt-dlp-downloader
+Icon=io.github.wachin.youtube-yt-dlp-downloader
+Terminal=false
+Categories=Network;AudioVideo;Video;
+MimeType=x-scheme-handler/https;x-scheme-handler/youtube;
+StartupWMClass=io.github.wachin.youtube-yt-dlp-downloader
+Actions=

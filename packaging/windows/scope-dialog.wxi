@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The "install for me or for everyone" choice.
+
+  This is an <Include> rather than part of the main .wxs so it can be read on
+  its own: it is the most delicate part of the installer, and every line here
+  exists because the obvious version misbehaves.
+
+  How the choice is applied
+  ------------------------
+  The radio buttons write CRAFT_SCOPE, and the Next button publishes the two
+  Windows Installer properties that actually decide the installation context:
+
+      machine -> ALLUSERS=1    MSIINSTALLPERUSER={}   (empty)
+      user    -> ALLUSERS={}    MSIINSTALLPERUSER=1
+
+  ALLUSERS=2 is deliberately never published. Windows Installer treats
+  ALLUSERS=2 as "per-machine", so FindRelatedProducts would search for a
+  per-machine copy, fail to find the user's existing per-user copy, and
+  install a second one beside it. Two registered products, and uninstalling
+  leaves files behind.
+
+  Why the folder is set explicitly
+  --------------------------------
+  Windows Installer resolves Program Files during CostInitialize, but the user
+  picks the scope in the UI sequence, which runs first. Without an explicit
+  folder, "Only for me" could end up in Program Files and "Everyone" in the
+  user profile. The SetProperty actions below pin each context to its correct
+  default, and remember where an existing copy lives so an upgrade stays put.
+-->
+<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Property Id="INSTALLFOLDER" Secure="yes" />
+  <Property Id="YTDL_SCOPE" Value="user" Secure="yes" />
+
+  <!-- Remember an existing per-user installation. -->
+  <Property Id="YTDL_U_DIR" Secure="yes">
+    <RegistrySearch Id="YTDL_U_DIRSearch" Root="HKCU" Key="Software\YouTubeYtDlpDownloader" Name="InstallDir" Type="raw" />
+  </Property>
+  <SetProperty Id="YTDL_USER_DIR" Action="YTDLDUserFromDir" Value="[YTDL_U_DIR]" After="AppSearch" Sequence="both" Condition="NOT YTDL_USER_DIR AND YTDL_U_DIR" />
+
+  <!-- Remember an existing per-machine installation. -->
+  <Property Id="YTDL_M_DIR" Secure="yes">
+    <RegistrySearch Id="YTDL_M_DIRSearch" Root="HKLM" Key="Software\YouTubeYtDlpDownloader" Name="InstallDir" Type="raw" />
+  </Property>
+  <SetProperty Id="YTDL_MACHINE_DIR" Action="YTDLMachineFromDir" Value="[YTDL_M_DIR]" After="YTDLDUserFromDir" Sequence="both" Condition="NOT YTDL_MACHINE_DIR AND YTDL_M_DIR" />
+
+  <!-- Default to the machine scope when a per-machine copy already exists, so an
+       upgrade of that copy does not silently become a per-user install. -->
+  <SetProperty Id="YTDL_SCOPE" Action="YTDLPreferMachineScope" Value="machine" After="YTDLDMachineFromDir" Sequence="ui" Condition="ALLUSERS = 1 OR (YTDL_MACHINE_DIR AND NOT YTDL_USER_DIR)" />
+
+  <!-- An existing per-user copy keeps its folder on upgrade. -->
+  <SetProperty Id="INSTALLFOLDER" Action="YTDLRestoreUserFolder" Value="[YTDL_USER_DIR]" Before="CostInitialize" Sequence="both" Condition="NOT INSTALLFOLDER AND ALLUSERS &lt;&gt; 1 AND YTDL_USER_DIR" />
+  <!-- An existing per-machine copy keeps its folder on upgrade. -->
+  <SetProperty Id="INSTALLFOLDER" Action="YTDLRestoreMachineFolder" Value="[YTDL_MACHINE_DIR]" Before="YTDLDRestoreUserFolder" Sequence="both" Condition="NOT INSTALLFOLDER AND ALLUSERS = 1 AND YTDL_MACHINE_DIR" />
+
+  <!-- The default folder for each context. -->
+  <?if $(sys.BUILDARCH) = x86 ?>
+  <SetProperty Id="INSTALLFOLDER" Action="YTDLDefaultMachineFolder" Value="[%ProgramFiles(x86)]\YouTube yt-dlp Downloader\" After="YTDLDRestoreUserFolder" Sequence="ui" Condition="NOT INSTALLFOLDER AND ALLUSERS = 1 AND VersionNT64" />
+  <SetProperty Id="INSTALLFOLDER" Action="YTDLDefaultMachineFolder32" Value="[%ProgramFiles%]\YouTube yt-dlp Downloader\" After="YTDLDefaultMachineFolder" Sequence="ui" Condition="NOT INSTALLFOLDER AND ALLUSERS = 1 AND NOT VersionNT64" />
+  <SetProperty Id="INSTALLFOLDER" Action="YTDLDefaultUserFolder" Value="[LocalAppDataFolder]Programs\YouTube yt-dlp Downloader\" After="YTDLDefaultMachineFolder32" Sequence="ui" Condition="NOT INSTALLFOLDER AND ALLUSERS &lt;&gt; 1" />
+  <?else?>
+  <SetProperty Id="INSTALLFOLDER" Action="YTDLDefaultMachineFolder" Value="[%ProgramW6432]\YouTube yt-dlp Downloader\" After="YTDLDRestoreUserFolder" Sequence="ui" Condition="NOT INSTALLFOLDER AND ALLUSERS = 1" />
+  <SetProperty Id="INSTALLFOLDER" Action="YTDLDefaultUserFolder" Value="[LocalAppDataFolder]Programs\YouTube yt-dlp Downloader\" After="YTDLDefaultMachineFolder" Sequence="ui" Condition="NOT INSTALLFOLDER AND ALLUSERS &lt;&gt; 1" />
+  <?endif?>
+
+  <!-- Refuse to change the scope of an existing installation rather than
+       quietly creating a second copy. The message tells the user what to do. -->
+  <Launch Condition="Installed OR ALLUSERS &lt;&gt; 1 OR NOT YTDL_USER_DIR"
+          Message="This application is already installed for your account. Choose “Only for me” to update it, or uninstall that copy before changing who it is installed for." />
+  <Launch Condition="Installed OR ALLUSERS = 1 OR NOT YTDL_MACHINE_DIR"
+          Message="This application is already installed for everyone. Choose “Everyone on this computer” to update it, or uninstall that copy before changing who it is installed for." />
+
+  <UI>
+    <TextStyle Id="YTDLDScopeText" FaceName="Segoe UI" Size="9" />
+    <TextStyle Id="YTDLDScopeTitle" FaceName="Segoe UI" Size="12" Bold="yes" />
+    <Dialog Id="YTDLDScopeDlg" Width="370" Height="220" Title="[ProductName] Setup" NoMinimize="yes">
+      <Control Id="Title" Type="Text" X="20" Y="15" Width="330" Height="30" Text="{\YTDLDScopeTitle}Who should use [ProductName]?" />
+      <Control Id="Info" Type="Text" X="20" Y="50" Width="330" Height="30" Text="{\YTDLDScopeText}An update keeps the existing folder. New copies use the Programs folder." />
+      <Control Id="Scope" Type="RadioButtonGroup" X="20" Y="88" Width="330" Height="60" Property="YTDL_SCOPE">
+        <RadioButtonGroup Property="YTDL_SCOPE">
+          <RadioButton Value="user" X="0" Y="0" Width="330" Height="20" Text="Only for me (no administrator permission needed)" />
+          <RadioButton Value="machine" X="0" Y="30" Width="330" Height="20" Text="Everyone on this computer (asks an administrator)" />
+        </RadioButtonGroup>
+      </Control>
+      <Control Id="Next" Type="PushButton" X="214" Y="182" Width="66" Height="20" Default="yes" Text="Next">
+        <Publish Property="ALLUSERS" Value="1" Order="1" Condition="YTDL_SCOPE = &quot;machine&quot;" />
+        <Publish Property="ALLUSERS" Value="{}" Order="2" Condition="YTDL_SCOPE = &quot;user&quot;" />
+        <Publish Property="MSIINSTALLPERUSER" Value="{}" Order="3" Condition="YTDL_SCOPE = &quot;machine&quot;" />
+        <Publish Property="MSIINSTALLPERUSER" Value="1" Order="4" Condition="YTDL_SCOPE = &quot;user&quot;" />
+        <Publish Event="EndDialog" Value="Return" Order="5" />
+      </Control>
+      <Control Id="Cancel" Type="PushButton" X="290" Y="182" Width="60" Height="20" Cancel="yes" Text="Cancel">
+        <Publish Event="EndDialog" Value="Exit" />
+      </Control>
+    </Dialog>
+  </UI>
+
+  <InstallUISequence>
+    <!-- The scope must be settled before FindRelatedProducts runs, so the
+         search looks in the context the user just chose. -->
+    <Show Dialog="YTDLDScopeDlg" After="YTDLPreferMachineScope" Condition="NOT Installed AND NOT REMOVE AND UILevel = 5" />
+    <FindRelatedProducts After="YTDLDScopeDlg" />
+  </InstallUISequence>
+</Include>
