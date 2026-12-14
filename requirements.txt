@@ -1,0 +1,2 @@
+# Runtime dependencies
+PyQt6>=6.4
